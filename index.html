@@ -30,7 +30,7 @@ tr:last-child td{font-weight:700;background:#eef6f1;border:0}
 td input{width:90px;padding:5px 8px;font:inherit;text-align:right;color:inherit;background:#fff;border:1px solid #9bb0a5;border-radius:6px}
 td input:focus{outline:2px solid #1d6f42;border-color:#1d6f42}
 td input.edited{background:#fff6dd;border-color:#c79a1e}
-#reset{background:#fff;color:#1d6f42;border:1px solid #1d6f42}
+#print,#reset{background:#fff;color:#1d6f42;border:1px solid #1d6f42}
 #saved{margin-top:32px}
 #saved h2{font-size:18px;margin:0 0 8px}
 #saved ul{list-style:none;margin:0;padding:0;background:#fff;border-radius:10px}
@@ -59,11 +59,11 @@ td input,td input.edited{all:unset;display:inline-block;width:90px;font:inherit;
 <body>
 <main>
 <h1>Agent Report Converter</h1>
-<p>Turn the monthly INS order sheet into an agent-wise report you can print. The file stays on this computer.</p>
+<p>Turn the monthly INS order sheet into an agent-wise report you can print or download in Excel. The file stays on this computer.</p>
 <label id="drop"><input type="file" id="file" accept=".xlsx"><b>Choose the INS Excel file</b>or drop it here (.xlsx)</label>
 <div id="msg" role="status"></div>
 <ul id="notes" hidden></ul>
-<div id="bar" hidden><button id="print">Print report</button><button id="reset" hidden>Undo all edits</button><select id="sheet" aria-label="Sheet"></select></div>
+<div id="bar" hidden><button id="dl">Download Excel</button><button id="print">Print report</button><button id="reset" hidden>Undo all edits</button><select id="sheet" aria-label="Sheet"></select></div>
 <div class="wrap" id="out" hidden><h2 id="ptitle"></h2><table><thead></thead><tbody></tbody></table></div>
 <section id="saved" hidden><h2>Saved reports</h2><ul></ul></section>
 </main>
@@ -157,6 +157,33 @@ function summarise(ws) {
   return { list, rows, notes };
 }
 
+async function buildReport(list) {
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Agent Report', { views: [{ state: 'frozen', ySplit: 1 }] });
+  wb.calcProperties.fullCalcOnLoad = true;       // Excel recalculates every formula on opening
+  ws.columns = [22, 14, 16, 18, 13, 14].map(width => ({ width }));
+  ws.addRow(HEAD);
+  const pct = (part, whole) => whole ? part / whole : 0;
+  const add = (name, c, d, sum) => {
+    const n = ws.rowCount + 1, b = c + d;
+    const col = (L, v) => sum ? { formula: `SUM(${L}2:${L}${n - 1})`, result: v } : v;
+    ws.addRow([name, sum ? col('B', b) : { formula: `C${n}+D${n}`, result: b }, col('C', c), col('D', d),
+      { formula: `IF(B${n}=0,0,C${n}/B${n})`, result: pct(c, b) }, { formula: `IF(B${n}=0,0,D${n}/B${n})`, result: pct(d, b) }]);
+  };
+  list.forEach(a => add(a.name, a.confirm, a.cancel));
+  const t = total(list);
+  add('Total', t.confirm, t.cancel, true);
+  const thin = { style: 'thin', color: { argb: 'FFBFCCC5' } };
+  ws.eachRow((row, n) => row.eachCell((c, i) => {
+    const head = n === 1, foot = n === ws.rowCount;
+    c.border = { top: thin, left: thin, bottom: thin, right: thin };
+    c.alignment = { horizontal: i === 1 ? 'left' : 'right' };
+    c.font = { bold: head || foot, color: { argb: head ? 'FFFFFFFF' : 'FF000000' } };
+    if (head || foot) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: head ? 'FF1D6F42' : 'FFE2EFDA' } };
+    if (!head && i > 4) c.numFmt = '0%';
+  }));
+  ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  return wb.xlsx.writeBuffer();
+}
 const total = list => list.reduce((t, a) => ({ name: 'Total', confirm: t.confirm + a.confirm, cancel: t.cancel + a.cancel }), { confirm: 0, cancel: 0 });
 
 // ---- Page ----
@@ -168,7 +195,7 @@ const STORE = 'agentReports.v1';
 const readSaved = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } };
 function writeSaved(all) {
   try { localStorage.setItem(STORE, JSON.stringify(all)); $('msg').classList.remove('err'); }
-  catch (e) { console.error(e); say('Could not save in this browser. Print the report to keep a copy of your edits.', true); }
+  catch (e) { console.error(e); say('Could not save in this browser. Print or download the report to keep a copy of your edits.', true); }
   listSaved();
 }
 const same = (a, b) => a.confirm === b.confirm && a.cancel === b.cancel;
@@ -295,6 +322,16 @@ $('reset').onclick = () => { report.current = report.original.map(a => ({ ...a }
 addEventListener('storage', e => { if (e.key === STORE || e.key === null) listSaved(); });
 listSaved();
 for (const ev of ['dragover', 'drop', 'dragleave']) document.addEventListener(ev, e => { e.preventDefault(); $('drop').classList.toggle('over', ev === 'dragover'); if (ev === 'drop') load(e.dataTransfer.files[0]); });
+$('dl').onclick = async () => {
+  const name = report.title + ' - Agent Report.xlsx';
+  try {
+    const buf = await buildReport(current), a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { console.error(e); say('Could not create the Excel file. Please try again.', true); }
+};
 $('print').onclick = () => window.print();
 // The page title becomes the suggested name when saving as PDF.
 const pageTitle = document.title;
